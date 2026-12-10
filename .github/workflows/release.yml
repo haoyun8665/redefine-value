@@ -1,0 +1,62 @@
+name: Publish Mac release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '已推送的版本标签，例如 v0.10.29'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Check version and existing release
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          test "$RELEASE_TAG" = "v$(cat VERSION)"
+          test -f "docs/releases/$(cat VERSION).md"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo '该版本已存在，请递增版本后重新发布。' >&2
+            exit 1
+          fi
+      - name: Run all tests
+        run: bash scripts/test.sh
+      - name: Build and verify release packages
+        run: zsh scripts/package.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: redefine-value-release-packages
+          path: dist/release/*
+          if-no-files-found: error
+          retention-days: 14
+      - name: Create draft and publish verified assets
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version="$(cat VERSION)"
+          gh release create "$RELEASE_TAG" --verify-tag --draft --title "重新定义价值 $version" --notes-file "docs/releases/$version.md"
+          gh release upload "$RELEASE_TAG" dist/release/*.dmg dist/release/*.zip dist/release/SHA256SUMS.txt
+          gh release edit "$RELEASE_TAG" --draft=false --latest
